@@ -1,0 +1,23 @@
+# .github/workflows/telegram.yml — AradCRM «پل تلگرام»
+name: telegram-relay
+on:
+  repository_dispatch:
+    types: [tg]
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: telegram-relay
+  cancel-in-progress: false
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 relay.py
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          CRM_URL: ${{ secrets.CRM_URL }}
+          CRM_SECRET: ${{ secrets.CRM_SECRET }}
+          RUN_SECONDS: ${{ github.event_name == 'schedule' && '1' || '240' }}
