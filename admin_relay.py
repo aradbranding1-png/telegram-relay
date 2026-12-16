@@ -4,7 +4,7 @@ Every repository secret named TG_ADMIN_<admin id> is the token of that admin's o
 the «گفتگو» messages waiting in the CRM and reports the bot's new updates (the admin's replies) back to the CRM.
 Other secrets: ATG_URL (https://aradcrm.com/api/tg_admin_relay.php) and ATG_SECRET (shown on «پروفایل من» of the super admin).
 Nothing of the messages is printed: the run log of a public repository shows only counts."""
-import json, os, re, sys, time, urllib.request, urllib.error
+import json, os, re, sys, time, uuid, urllib.request, urllib.error
 
 SECRETS = json.loads(os.environ.get("ALL_SECRETS") or "{}")
 BOTS = {k[len("TG_ADMIN_"):]: v for k, v in SECRETS.items() if re.fullmatch(r"TG_ADMIN_\d+", k) and v}
@@ -27,6 +27,45 @@ def call(url, data=None, headers=None, timeout=30):
 def tg(aid, method, data):
     return call("https://api.telegram.org/bot" + BOTS[aid] + "/" + method, data)
 
+def fetch_file(oid):
+    req = urllib.request.Request(CRM, data=json.dumps({"file": oid}).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "User-Agent": "AradCRM-admin-relay", "X-Relay-Secret": SECRET})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.read()
+    except Exception:
+        return None
+
+def tg_upload(aid, method, field, fields, name, blob):
+    b = uuid.uuid4().hex; parts = []
+    for k, v in fields.items():
+        parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (b, k, v)).encode())
+    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\nContent-Type: application/octet-stream\r\n\r\n" % (b, field, name)).encode() + blob + b"\r\n")
+    parts.append(("--%s--\r\n" % b).encode())
+    req = urllib.request.Request("https://api.telegram.org/bot" + BOTS[aid] + "/" + method, data=b"".join(parts), method="POST",
+                                 headers={"Content-Type": "multipart/form-data; boundary=" + b, "User-Agent": "AradCRM-admin-relay"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        try: return json.loads(e.read().decode())
+        except Exception: return {"ok": False, "description": "HTTP %s" % e.code}
+    except Exception as e:
+        return {"ok": False, "description": type(e).__name__}
+
+def send(aid, m):
+    # a message with a picture / voice / file goes as that file, the text as its caption (the reply is on the file message)
+    if m.get("file"):
+        blob = fetch_file(m["id"])
+        if blob:
+            method, field = {"photo": ("sendPhoto", "photo"), "audio": ("sendDocument", "document")}.get(m.get("kind"), ("sendDocument", "document"))
+            r = tg_upload(aid, method, field, {"chat_id": m["chat_id"], "caption": m["text"][:1000]}, m.get("name") or "file", blob)
+            if not r.get("ok") and method == "sendPhoto":  # too big / odd picture: as a file
+                r = tg_upload(aid, "sendDocument", "document", {"chat_id": m["chat_id"], "caption": m["text"][:1000]}, m.get("name") or "file", blob)
+            if r.get("ok"):
+                return r
+    return tg(aid, "sendMessage", {"chat_id": m["chat_id"], "text": m["text"], "disable_web_page_preview": True})
+
 def main():
     if not BOTS:
         print("no TG_ADMIN_* secrets"); return
@@ -45,10 +84,9 @@ def main():
         for aid, b in (out.get("bots") or {}).items():
             if aid not in BOTS: continue
             for m in b.get("messages", []):
-                p = {"chat_id": m["chat_id"], "text": m["text"], "disable_web_page_preview": True}
-                r = tg(aid, "sendMessage", p)
+                r = send(aid, m)
                 if not r.get("ok") and (r.get("parameters") or {}).get("retry_after"):
-                    time.sleep(min(30, int(r["parameters"]["retry_after"]) + 1)); r = tg(aid, "sendMessage", p)
+                    time.sleep(min(30, int(r["parameters"]["retry_after"]) + 1)); r = send(aid, m)
                 report[aid]["results"].append({"id": m["id"], "ok": bool(r.get("ok")), "error": "" if r.get("ok") else str(r.get("description", ""))[:200],
                                                "tg_mid": ((r.get("result") or {}).get("message_id") or 0)})
                 sent += 1
