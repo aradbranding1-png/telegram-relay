@@ -33,8 +33,11 @@ def fetch_file(oid):
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.read()
-    except Exception:
+    except Exception as e:
+        NOTE["why"] = "fetch: %s %s" % (type(e).__name__, getattr(e, "code", ""))
         return None
+
+NOTE = {}
 
 def tg_upload(aid, method, field, fields, name, blob):
     b = uuid.uuid4().hex; parts = []
@@ -55,6 +58,7 @@ def tg_upload(aid, method, field, fields, name, blob):
 
 def send(aid, m):
     # a message with a picture / voice / file goes as that file, the text as its caption (the reply is on the file message)
+    NOTE.clear()
     if m.get("file"):
         blob = fetch_file(m["id"])
         if blob:
@@ -64,6 +68,7 @@ def send(aid, m):
                 r = tg_upload(aid, "sendDocument", "document", {"chat_id": m["chat_id"], "caption": m["text"][:1000]}, m.get("name") or "file", blob)
             if r.get("ok"):
                 return r
+            NOTE["why"] = "upload: " + str(r.get("description", ""))[:150]
     return tg(aid, "sendMessage", {"chat_id": m["chat_id"], "text": m["text"], "disable_web_page_preview": True})
 
 def main():
@@ -88,7 +93,7 @@ def main():
                 if not r.get("ok") and (r.get("parameters") or {}).get("retry_after"):
                     time.sleep(min(30, int(r["parameters"]["retry_after"]) + 1)); r = send(aid, m)
                 report[aid]["results"].append({"id": m["id"], "ok": bool(r.get("ok")), "error": "" if r.get("ok") else str(r.get("description", ""))[:200],
-                                               "tg_mid": ((r.get("result") or {}).get("message_id") or 0)})
+                                               "tg_mid": ((r.get("result") or {}).get("message_id") or 0), "note": NOTE.get("why", "")})
                 sent += 1
             up = tg(aid, "getUpdates", {"offset": int(b.get("offset") or 0), "timeout": 0, "limit": 100, "allowed_updates": ["message"]})
             if up.get("ok"):
