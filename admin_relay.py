@@ -71,6 +71,27 @@ def send(aid, m):
             NOTE["why"] = "upload: " + str(r.get("description", ""))[:150]
     return tg(aid, "sendMessage", {"chat_id": m["chat_id"], "text": m["text"], "disable_web_page_preview": True})
 
+def forward_file(aid, up):
+    """a voice / picture / file the admin sent as a reply: its bytes go to the CRM before the message is reported"""
+    m = up.get("message") or {}
+    if not m.get("reply_to_message"):
+        return
+    f = next((m[k] for k in ("voice", "audio", "video", "video_note", "animation", "document") if m.get(k)), None)
+    if not f and m.get("photo"):
+        f = m["photo"][-1]
+    if not f or int(f.get("file_size") or 0) > 20 * 1024 * 1024:
+        return
+    try:
+        path = tg(aid, "getFile", {"file_id": f["file_id"]})["result"]["file_path"]
+        with urllib.request.urlopen("https://api.telegram.org/file/bot" + BOTS[aid] + "/" + path, timeout=90) as r:
+            blob = r.read()
+        req = urllib.request.Request(CRM, data=blob, method="POST",
+                                     headers={"Content-Type": "application/octet-stream", "User-Agent": "AradCRM-admin-relay",
+                                              "X-Relay-Secret": SECRET, "X-Atg-Upload": aid + ":" + f["file_unique_id"]})
+        urllib.request.urlopen(req, timeout=120).read()
+    except Exception as e:
+        print("file not forwarded:", type(e).__name__)  # never the address: it holds the bot token
+
 def main():
     if not BOTS:
         print("no TG_ADMIN_* secrets"); return
@@ -98,6 +119,8 @@ def main():
             up = tg(aid, "getUpdates", {"offset": int(b.get("offset") or 0), "timeout": 0, "limit": 100, "allowed_updates": ["message"]})
             if up.get("ok"):
                 report[aid]["updates"] = up.get("result", [])
+                for u in report[aid]["updates"]:
+                    forward_file(aid, u)
                 got += len(report[aid]["updates"])
         busy = out.get("more") or any(r["results"] or r["updates"] for r in report.values())
         time.sleep(1 if busy else 4)
