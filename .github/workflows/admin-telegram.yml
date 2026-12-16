@@ -1,0 +1,23 @@
+# .github/workflows/admin-telegram.yml — AradCRM «ربات تلگرام شخصی مدیران»
+name: admin-telegram-relay
+on:
+  repository_dispatch:
+    types: [atg]
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: admin-telegram-relay
+  cancel-in-progress: false
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 admin_relay.py
+        env:
+          ALL_SECRETS: ${{ toJSON(secrets) }}
+          ATG_URL: ${{ secrets.ATG_URL }}
+          ATG_SECRET: ${{ secrets.ATG_SECRET }}
+          RUN_SECONDS: "290"
