@@ -116,7 +116,7 @@ def main():
                 report[aid]["results"].append({"id": m["id"], "ok": bool(r.get("ok")), "error": "" if r.get("ok") else str(r.get("description", ""))[:200],
                                                "tg_mid": ((r.get("result") or {}).get("message_id") or 0), "note": NOTE.get("why", "")})
                 sent += 1
-            up = tg(aid, "getUpdates", {"offset": int(b.get("offset") or 0), "timeout": 0, "limit": 100, "allowed_updates": ["message", "message_reaction"]})
+            up = tg(aid, "getUpdates", {"offset": int(b.get("offset") or 0), "timeout": 0, "limit": 100, "allowed_updates": ["message", "edited_message", "message_reaction"]})
             if up.get("ok"):
                 report[aid]["updates"] = up.get("result", [])
                 for u in report[aid]["updates"]:
