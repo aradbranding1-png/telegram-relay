@@ -101,6 +101,12 @@ def main():
         tg(aid, "setMyCommands", {"commands": [
             {"command": "pending", "description": "پیام‌های بی‌پاسخ (آخرین پیام هر نفر)"},
             {"command": "list", "description": "فهرست کوتاه بی‌پاسخ‌ها"},
+            {"command": "reports", "description": "گزارش‌های اجرایی امروز"},
+            {"command": "stats", "description": "آمار امروز"},
+            {"command": "approve", "description": "درخواست‌های در انتظار تأیید"},
+            {"command": "find", "description": "جست‌وجوی شخص (نام یا موبایل)"},
+            {"command": "send", "description": "پیام سریع به یک نفر"},
+            {"command": "channel", "description": "پیام به کانال"},
             {"command": "stop", "description": "قطع اتصال این ربات"},
         ]})
         tg(aid, "setChatMenuButton", {"menu_button": {"type": "commands"}})
