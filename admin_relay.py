@@ -96,6 +96,14 @@ def main():
     if not BOTS:
         print("no TG_ADMIN_* secrets"); return
     me = {aid: (tg(aid, "getMe", {}).get("result") or {}) for aid in BOTS}
+    # the «menu» button beside the message box: the commands the bot understands (set again every run, harmless)
+    for aid in BOTS:
+        tg(aid, "setMyCommands", {"commands": [
+            {"command": "pending", "description": "پیام‌های بی‌پاسخ (آخرین پیام هر نفر)"},
+            {"command": "list", "description": "فهرست کوتاه بی‌پاسخ‌ها"},
+            {"command": "stop", "description": "قطع اتصال این ربات"},
+        ]})
+        tg(aid, "setChatMenuButton", {"menu_button": {"type": "commands"}})
     report = {aid: {"me": me[aid], "results": [], "updates": []} for aid in BOTS}
     end = time.time() + int(os.environ.get("RUN_SECONDS", "290"))
     sent = got = 0
