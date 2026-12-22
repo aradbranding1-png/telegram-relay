@@ -6,7 +6,9 @@ Other secrets: ATG_URL (https://aradcrm.com/api/tg_admin_relay.php) and ATG_SECR
 Nothing of the messages is printed: the run log of a public repository shows only counts."""
 import json, os, re, sys, time, uuid, urllib.request, urllib.error
 
-SECRETS = json.loads(os.environ.get("ALL_SECRETS") or "{}")
+SECRETS = json.loads(os.environ.get("ALL_SECRETS") or "{}") or dict(os.environ)  # GitHub: one JSON; our own server: plain variables
+HOST = os.environ.get("RELAY_HOST", "")  # "server" on our own server
+IDLE = float(os.environ.get("IDLE_SECONDS", "4"))
 BOTS = {k[len("TG_ADMIN_"):]: v for k, v in SECRETS.items() if re.fullmatch(r"TG_ADMIN_\d+", k) and v}
 CRM, SECRET = os.environ["ATG_URL"], os.environ["ATG_SECRET"]
 
@@ -57,19 +59,53 @@ def tg_upload(aid, method, field, fields, name, blob):
         return {"ok": False, "description": type(e).__name__}
 
 def send(aid, m):
+    # the nicely formatted form (HTML and buttons) first; if Telegram refuses it, the plain text goes
+    NOTE.clear()
+    x = m.get("rich") or {}
+    if x.get("html"):
+        r = send_as(aid, m, x["html"], {"parse_mode": "HTML"}, x.get("kb"), int(x.get("edit") or 0))
+        if r.get("ok") or (r.get("parameters") or {}).get("retry_after"):
+            return r
+        if "not modified" in str(r.get("description", "")):
+            return {"ok": True, "result": {"message_id": int(x.get("edit") or 0)}}
+        why = "rich: " + str(r.get("description", ""))[:150]
+        r = send_as(aid, m, m["text"], {}, None, 0)
+        NOTE["why"] = why
+        return r
+    return send_as(aid, m, m["text"], {}, None, 0)
+
+def send_as(aid, m, text, extra, kb, edit):
+    extra = dict(extra)
+    if kb:
+        extra["reply_markup"] = {"inline_keyboard": kb}
+    if edit:  # another page of the same list: in place
+        return tg(aid, "editMessageText", dict(extra, chat_id=m["chat_id"], message_id=edit, text=text, disable_web_page_preview=True))
+    form = {k: (json.dumps(v) if isinstance(v, dict) else v) for k, v in extra.items()}
+    caption = text if extra.get("parse_mode") else text[:1000]
     # a message with a picture / voice / file goes as that file, the text as its caption (the reply is on the file message)
     NOTE.clear()
     if m.get("file"):
         blob = fetch_file(m["id"])
         if blob:
             method, field = {"photo": ("sendPhoto", "photo"), "audio": ("sendDocument", "document")}.get(m.get("kind"), ("sendDocument", "document"))
-            r = tg_upload(aid, method, field, {"chat_id": m["chat_id"], "caption": m["text"][:1000]}, m.get("name") or "file", blob)
+            r = tg_upload(aid, method, field, dict(form, chat_id=m["chat_id"], caption=caption), m.get("name") or "file", blob)
             if not r.get("ok") and method == "sendPhoto":  # too big / odd picture: as a file
-                r = tg_upload(aid, "sendDocument", "document", {"chat_id": m["chat_id"], "caption": m["text"][:1000]}, m.get("name") or "file", blob)
+                r = tg_upload(aid, "sendDocument", "document", dict(form, chat_id=m["chat_id"], caption=caption), m.get("name") or "file", blob)
             if r.get("ok"):
                 return r
             NOTE["why"] = "upload: " + str(r.get("description", ""))[:150]
-    return tg(aid, "sendMessage", {"chat_id": m["chat_id"], "text": m["text"], "disable_web_page_preview": True})
+    return tg(aid, "sendMessage", dict(extra, chat_id=m["chat_id"], text=text, disable_web_page_preview=True))
+
+def button(aid, up):
+    """a button under a message was pressed: «close» is done here, the rest is answered by the CRM"""
+    c = up.get("callback_query")
+    if not c:
+        return
+    x = c.get("data") == "x"
+    tg(aid, "answerCallbackQuery", {"callback_query_id": c["id"]} if x else {"callback_query_id": c["id"], "text": "در حال آوردن پیام‌ها…"})
+    m = c.get("message") or {}
+    if x and m.get("message_id"):
+        tg(aid, "deleteMessage", {"chat_id": m["chat"]["id"], "message_id": m["message_id"]})
 
 def forward_file(aid, up):
     """a voice / picture / file the admin sent as a reply: its bytes go to the CRM before the message is reported"""
@@ -115,7 +151,10 @@ def main():
     sent = got = 0
     while True:
         final = time.time() > end  # the last call only reports: nothing is handed out that this run would not send
-        out = call(CRM, {"bots": report, "final": final}, {"X-Relay-Secret": SECRET})
+        for n in range(4):  # a moment without the CRM must not lose the report of what was sent
+            out = call(CRM, {"v": 2, "host": HOST, "bots": report, "final": final}, {"X-Relay-Secret": SECRET})
+            if out.get("ok") or out.get("error") == "forbidden": break
+            time.sleep(3 + 4 * n)
         if not out.get("ok"):
             print("CRM error"); sys.exit(1)
         report = {aid: {"me": me[aid], "results": [], "updates": []} for aid in BOTS}
@@ -130,14 +169,15 @@ def main():
                 report[aid]["results"].append({"id": m["id"], "ok": bool(r.get("ok")), "error": "" if r.get("ok") else str(r.get("description", ""))[:200],
                                                "tg_mid": ((r.get("result") or {}).get("message_id") or 0), "note": NOTE.get("why", "")})
                 sent += 1
-            up = tg(aid, "getUpdates", {"offset": int(b.get("offset") or 0), "timeout": 0, "limit": 100, "allowed_updates": ["message", "edited_message", "message_reaction"]})
+            up = tg(aid, "getUpdates", {"offset": int(b.get("offset") or 0), "timeout": 0, "limit": 100, "allowed_updates": ["message", "edited_message", "message_reaction", "callback_query"]})
             if up.get("ok"):
                 report[aid]["updates"] = up.get("result", [])
                 for u in report[aid]["updates"]:
                     forward_file(aid, u)
+                    button(aid, u)
                 got += len(report[aid]["updates"])
         busy = out.get("more") or any(r["results"] or r["updates"] for r in report.values())
-        time.sleep(1 if busy else 4)
+        time.sleep(1 if busy else IDLE)
     print("bots %d, sent %d, updates %d" % (len(BOTS), sent, got))
 
 if __name__ == "__main__":
