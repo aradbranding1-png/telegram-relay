@@ -68,6 +68,12 @@ def send(aid, m):
             return r
         if "not modified" in str(r.get("description", "")):
             return {"ok": True, "result": {"message_id": int(x.get("edit") or 0)}}
+        if x.get("edit") and x.get("kb"):  # a photo / voice / file has no text to change: only its buttons
+            r = tg(aid, "editMessageReplyMarkup", {"chat_id": m["chat_id"], "message_id": int(x["edit"]), "reply_markup": {"inline_keyboard": x["kb"]}})
+            if r.get("ok") or "not modified" in str(r.get("description", "")):
+                return {"ok": True, "result": {"message_id": int(x["edit"])}}
+        if not m.get("text"):
+            return r
         why = "rich: " + str(r.get("description", ""))[:150]
         r = send_as(aid, m, m["text"], {}, None, 0)
         NOTE["why"] = why
@@ -102,7 +108,8 @@ def button(aid, up):
     if not c:
         return
     x = c.get("data") == "x"
-    tg(aid, "answerCallbackQuery", {"callback_query_id": c["id"]} if x else {"callback_query_id": c["id"], "text": "در حال آوردن پیام‌ها…"})
+    say = {"d": "خوانده شد", "n": ""}.get(str(c.get("data") or "")[:1], "در حال آوردن پیام‌ها…")
+    tg(aid, "answerCallbackQuery", {"callback_query_id": c["id"]} if x or not say else {"callback_query_id": c["id"], "text": say})
     m = c.get("message") or {}
     if x and m.get("message_id"):
         tg(aid, "deleteMessage", {"chat_id": m["chat"]["id"], "message_id": m["message_id"]})
