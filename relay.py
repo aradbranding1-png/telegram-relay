@@ -4,10 +4,12 @@ Reads the messages waiting in the CRM, sends them with the bot, reads the bot's 
 Secrets of the repository: TG_TOKEN (bot token from @BotFather), CRM_URL (e.g. https://aradcrm.com/api/tg_relay.php?t=49), CRM_SECRET."""
 import json, os, sys, time, uuid, urllib.request, urllib.error
 
-VERSION = "2"  # 2: attachments (photos and files)
+VERSION = "3"  # 2: attachments (photos and files), 3: other keyboards (share my number)
 
 TG = "https://api.telegram.org/bot" + os.environ["TG_TOKEN"] + "/"
 CRM, SECRET = os.environ["CRM_URL"], os.environ["CRM_SECRET"]
+HOST = os.environ.get("RELAY_HOST", "")  # "server" on our own server
+IDLE = float(os.environ.get("IDLE_SECONDS", "20"))
 
 def call(url, data=None, headers=None, timeout=30):
     body = json.dumps(data).encode() if data is not None else None
@@ -24,7 +26,11 @@ def call(url, data=None, headers=None, timeout=30):
         return {"ok": False, "description": str(e)}
 
 def crm(data=None):
-    return call(CRM, data, {"X-Relay-Secret": SECRET, "X-Relay-Version": VERSION})
+    for n in range(4 if HOST else 1):  # a moment without the CRM must not lose the report of what was sent
+        out = call(CRM, data, {"X-Relay-Secret": SECRET, "X-Relay-Version": VERSION, "X-Relay-Host": HOST})
+        if out.get("ok") or out.get("error") == "forbidden": break
+        time.sleep(3 + 4 * n)
+    return out
 
 def crm_file(mid):
     """the bytes of an attachment of message mid (None when it can't be read)"""
@@ -85,6 +91,7 @@ def run_once():
         else:
             p = {"chat_id": m["chat_id"], "text": m["text"], "disable_web_page_preview": True}
             if m.get("buttons"): p["reply_markup"] = {"inline_keyboard": m["buttons"]}
+            if m.get("markup"): p["reply_markup"] = m["markup"]
             r = call(TG + "sendMessage", p)
             if not r.get("ok") and r.get("parameters", {}).get("retry_after"):
                 time.sleep(min(30, int(r["parameters"]["retry_after"]) + 1)); r = call(TG + "sendMessage", p)
@@ -93,7 +100,8 @@ def run_once():
     off = int(out.get("offset") or 0)
     up = call(TG + "getUpdates", {"offset": off, "timeout": 0, "limit": 100, "allowed_updates": ["message"]})
     back = crm({"me": me, "results": results, "updates": up.get("result", []) if up.get("ok") else []})
-    print("sent %d, updates %d, CRM: %s" % (len(results), len(up.get("result", []) or []), back))
+    if results or up.get("result") or not HOST:  # on our own server only what happened is logged
+        print("sent %d, updates %d, CRM: %s" % (len(results), len(up.get("result", []) or []), back))
     return back
 
 if __name__ == "__main__":
@@ -102,4 +110,4 @@ if __name__ == "__main__":
     while True:
         b = run_once()
         if time.time() > end: break
-        time.sleep(2 if b.get("more") else 20)
+        time.sleep(2 if b.get("more") else IDLE)
